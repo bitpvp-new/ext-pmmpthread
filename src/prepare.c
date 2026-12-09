@@ -890,12 +890,15 @@ static inline void pmmpthread_prepare_sapi(const pmmpthread_ident_t* source) {
 
 /* {{{ */
 int pmmpthread_prepared_startup(pmmpthread_object_t* thread, pmmpthread_monitor_t *ready, zend_class_entry *thread_ce, zend_ulong thread_options) {
+	thread->local.id = pmmpthread_self();
+	thread->local.ls = ts_resource(0);
+	TSRMLS_CACHE_UPDATE();
+	if (!pmmpthread_globals_context_add(TSRMLS_CACHE, &PMMPTHREAD_ZG(context_generation))) {
+		return FAILURE;
+	}
+	thread->local.context_generation = PMMPTHREAD_ZG(context_generation);
 
 	PMMPTHREAD_PREPARATION_BEGIN_CRITICAL() {
-		thread->local.id = pmmpthread_self();
-		thread->local.ls = ts_resource(0);
-		TSRMLS_CACHE_UPDATE();
-
 		SG(server_context) =
 			PMMPTHREAD_SG(thread->creator.ls, server_context);
 
@@ -986,6 +989,8 @@ void pmmpthread_call_shutdown_functions(void) {
 
 /* {{{ */
 int pmmpthread_prepared_shutdown(void) {
+	pmmpthread_globals_context_delete(TSRMLS_CACHE, PMMPTHREAD_ZG(context_generation));
+
 	PMMPTHREAD_PREPARATION_BEGIN_CRITICAL() {
 		PG(report_memleaks) = 0;
 

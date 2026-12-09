@@ -36,11 +36,17 @@ struct _pmmpthread_globals {
 	* Global Monitor
 	*/
 	pmmpthread_monitor_t monitor;
+	pmmpthread_monitor_t context_monitor;
 
 	/*
 	* Objects Cache
 	*/
 	HashTable objects;
+
+	/*
+	* Live Zend execution contexts, keyed by TSRM resource pointer
+	*/
+	HashTable contexts;
 
 	/*
 	* ThreadSafeArray instance for true global variables
@@ -85,6 +91,18 @@ ZEND_EXTERN_MODULE_GLOBALS(pmmpthread)
 
 /* {{{ */
 zend_bool pmmpthread_globals_object_valid(pmmpthread_zend_object_t *address); /* }}} */
+
+/* {{{ */
+zend_bool pmmpthread_globals_context_add(void*** address, zend_ulong* generation); /* }}} */
+
+/* {{{ Acquires a reference if the context is still live */
+zend_bool pmmpthread_globals_context_lock(void*** address, zend_ulong generation); /* }}} */
+
+/* {{{ */
+void pmmpthread_globals_context_unlock(void*** address, zend_ulong generation); /* }}} */
+
+/* {{{ */
+zend_bool pmmpthread_globals_context_delete(void*** address, zend_ulong generation); /* }}} */
 
 /* {{{ */
 zend_bool pmmpthread_globals_object_delete(pmmpthread_zend_object_t *address); /* }}} */

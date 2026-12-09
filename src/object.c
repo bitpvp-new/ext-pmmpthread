@@ -289,6 +289,7 @@ static pmmpthread_object_t* pmmpthread_ts_object_ctor(unsigned int scope) {
 	pmmpthread_monitor_init(&ts_obj->monitor);
 	ts_obj->creator.ls = TSRMLS_CACHE;
 	ts_obj->creator.id = pmmpthread_self();
+	ts_obj->creator.context_generation = PMMPTHREAD_ZG(context_generation);
 	pmmpthread_store_init(&ts_obj->props);
 	return ts_obj;
 } /* }}} */
@@ -297,6 +298,7 @@ static pmmpthread_object_t* pmmpthread_ts_object_ctor(unsigned int scope) {
 static void pmmpthread_base_ctor(pmmpthread_zend_object_t* base, zend_class_entry *entry, unsigned int scope) {
 	base->owner.ls = TSRMLS_CACHE;
 	base->owner.id = pmmpthread_self();
+	base->owner.context_generation = PMMPTHREAD_ZG(context_generation);
 	base->worker_data = NULL;
 
 	zend_object_std_init(&base->std, entry);
@@ -338,6 +340,10 @@ static void pmmpthread_ts_object_free(pmmpthread_zend_object_t* base) {
 	if (pmmpthread_monitor_lock(&ts_obj->monitor)) {
 		pmmpthread_store_destroy(&ts_obj->props);
 		pmmpthread_monitor_unlock(&ts_obj->monitor);
+	}
+	if (ts_obj->channel != NULL) {
+		pmmpthread_store_destroy(&ts_obj->channel->queue);
+		free(ts_obj->channel);
 	}
 
 	pmmpthread_monitor_destroy(&ts_obj->monitor);

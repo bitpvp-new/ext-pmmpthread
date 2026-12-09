@@ -19,6 +19,7 @@
 #include <src/copy.h>
 #include <src/object.h>
 #include <src/prepare.h>
+#include <src/globals.h>
 #include <Zend/zend_enum.h>
 
 static HashTable* pmmpthread_copy_hash(const pmmpthread_ident_t* owner, HashTable* source);
@@ -713,7 +714,7 @@ zend_function* pmmpthread_copy_function(const pmmpthread_ident_t* owner, const z
 } /* }}} */
 
 /* {{{ */
-zend_result pmmpthread_copy_closure(const pmmpthread_ident_t* owner, zend_closure* closure_obj, zend_bool silent, zval *pzval) {
+static zend_result pmmpthread_copy_closure_impl(const pmmpthread_ident_t* owner, zend_closure* closure_obj, zend_bool silent, zval *pzval) {
 	char* name;
 	size_t name_len;
 	zend_string* zname;
@@ -856,6 +857,30 @@ zend_result pmmpthread_copy_closure(const pmmpthread_ident_t* owner, zend_closur
 	zval_ptr_dtor(&this_zv);
 
 	return SUCCESS;
+} /* }}} */
+
+zend_result pmmpthread_copy_closure(const pmmpthread_ident_t* owner, zend_closure* closure_obj, zend_bool silent, zval *pzval) {
+	if (!pmmpthread_globals_context_lock(owner->ls, owner->context_generation)) {
+		if (!silent) {
+			zend_throw_exception_ex(
+				pmmpthread_ce_connection_exception,
+				0,
+				"Cannot copy a Closure after its owning thread has exited"
+			);
+		}
+		return FAILURE;
+	}
+
+	zend_result result = FAILURE;
+	zend_try {
+		result = pmmpthread_copy_closure_impl(owner, closure_obj, silent, pzval);
+	} zend_catch {
+		pmmpthread_globals_context_unlock(owner->ls, owner->context_generation);
+		zend_bailout();
+	} zend_end_try();
+
+	pmmpthread_globals_context_unlock(owner->ls, owner->context_generation);
+	return result;
 } /* }}} */
 
 /* {{{ TODO: not sure this really belongs in this unit */

@@ -595,6 +595,40 @@ int pmmpthread_store_count(zend_object *object, zend_long *count) {
 	return SUCCESS;
 } /* }}} */
 
+zend_result pmmpthread_store_queue_write(pmmpthread_store_t* store, struct _pmmpthread_ident_t* source, zval* value) {
+	zval storage;
+	if (pmmpthread_store_save_zval((pmmpthread_ident_t*)source, &storage, value) == FAILURE) {
+		return FAILURE;
+	}
+	if (zend_hash_next_index_insert(&store->hash, &storage) == NULL) {
+		pmmpthread_store_storage_dtor(&storage);
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to append value to channel", 0);
+		return FAILURE;
+	}
+	return SUCCESS;
+}
+
+zend_result pmmpthread_store_queue_shift(pmmpthread_store_t* store, zval* value) {
+	HashPosition position = HT_INVALID_IDX;
+	zend_hash_internal_pointer_reset_ex(&store->hash, &position);
+	zval* storage = zend_hash_get_current_data_ex(&store->hash, &position);
+	if (storage == NULL) {
+		return FAILURE;
+	}
+	zend_ulong index;
+	if (zend_hash_get_current_key_ex(&store->hash, NULL, &index, &position) != HASH_KEY_IS_LONG) {
+		zend_throw_exception(spl_ce_RuntimeException, "Channel queue contains an invalid key", 0);
+		return FAILURE;
+	}
+	pmmpthread_store_restore_zval(value, storage);
+	zend_hash_index_del(&store->hash, index);
+	return SUCCESS;
+}
+
+zend_long pmmpthread_store_queue_count(pmmpthread_store_t* store) {
+	return zend_hash_num_elements(&store->hash);
+}
+
 /* {{{ */
 int pmmpthread_store_shift(zend_object *object, zval *member) {
 	pmmpthread_zend_object_t* threaded = PMMPTHREAD_FETCH_FROM(object);
@@ -881,6 +915,69 @@ void pmmpthread_store_persist_local_properties(zend_object* object) {
 	}
 } /* }}} */
 
+static zend_bool pmmpthread_closure_thread_safe(zend_closure* closure);
+
+static zend_bool pmmpthread_closure_value_thread_safe(zval* value, unsigned int depth) {
+	if (depth > 128) {
+		zend_throw_error(
+			pmmpthread_ce_nts_value_error,
+			"Closure captures a value nested too deeply to validate safely"
+		);
+		return 0;
+	}
+
+	while (Z_TYPE_P(value) == IS_INDIRECT || Z_TYPE_P(value) == IS_REFERENCE) {
+		value = Z_TYPE_P(value) == IS_INDIRECT ? Z_INDIRECT_P(value) : &Z_REF_P(value)->val;
+	}
+
+	switch (Z_TYPE_P(value)) {
+		case IS_NULL:
+		case IS_FALSE:
+		case IS_TRUE:
+		case IS_LONG:
+		case IS_DOUBLE:
+		case IS_STRING:
+			return 1;
+
+		case IS_ARRAY: {
+			zval* item;
+			ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(value), item) {
+				if (!pmmpthread_closure_value_thread_safe(item, depth + 1)) {
+					return 0;
+				}
+			} ZEND_HASH_FOREACH_END();
+			return 1;
+		}
+
+		case IS_OBJECT:
+			if (instanceof_function(Z_OBJCE_P(value), pmmpthread_ce_thread_safe) ||
+				(Z_OBJCE_P(value)->ce_flags & ZEND_ACC_ENUM) != 0) {
+				return 1;
+			}
+
+			if (instanceof_function(Z_OBJCE_P(value), zend_ce_closure)) {
+				return pmmpthread_closure_thread_safe((zend_closure*)Z_OBJ_P(value));
+			}
+
+#if HAVE_PMMPTHREAD_EXT_SOCKETS_SUPPORT
+			if (instanceof_function(Z_OBJCE_P(value), socket_ce) && Z_ISUNDEF(Z_SOCKET_P(value)->zstream)) {
+				return 1;
+			}
+#endif
+			break;
+
+		default:
+			break;
+	}
+
+	zend_throw_error(
+		pmmpthread_ce_nts_value_error,
+		"Closure captures non-thread-safe value of type %s",
+		zend_zval_type_name(value)
+	);
+	return 0;
+}
+
 static zend_bool pmmpthread_closure_thread_safe(zend_closure* closure) {
 	if (
 		!Z_ISUNDEF(closure->this_ptr) &&
@@ -902,7 +999,12 @@ static zend_bool pmmpthread_closure_thread_safe(zend_closure* closure) {
 	) {
 		HashTable* static_variables = ZEND_MAP_PTR_GET(func->op_array.static_variables_ptr);
 		if (static_variables != NULL) {
-			//TODO: we need to check for non-thread-safe objects and other variables here
+			zval* value;
+			ZEND_HASH_FOREACH_VAL(static_variables, value) {
+				if (!pmmpthread_closure_value_thread_safe(value, 0)) {
+					return 0;
+				}
+			} ZEND_HASH_FOREACH_END();
 
 			//copied closures must not have static variables or use-by-ref - their state may change in ways that
 			//we can't control, potentially making them unsafe after assignment (e.g. a static variable assigned
@@ -963,10 +1065,7 @@ static pmmpthread_storage* pmmpthread_store_create(pmmpthread_ident_t* source, z
 				}
 
 				MAKE_STORAGE(STORE_TYPE_CLOSURE, pmmpthread_closure_storage_t);
-				//TODO: this might result in faults because it's not copied properly
-				//since we aren't copying this to persistent memory, a fault is going to
-				//happen if it's dereferenced after the original closure is destroyed
-				//(for what it's worth, this was always a problem.)
+				//The owner context remains pinned while the closure is copied. Copies are rejected after it exits.
 				if (Z_TYPE(closure->this_ptr) == IS_OBJECT) {
 					pmmpthread_zend_object_t* this_object = PMMPTHREAD_FETCH_FROM(Z_OBJ(closure->this_ptr));
 					storage->this_obj = this_object;

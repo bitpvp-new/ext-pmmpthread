@@ -20,6 +20,13 @@
 #include <src/prepare.h>
 
 struct _pmmpthread_globals pmmpthread_globals;
+static zend_ulong pmmpthread_next_context_generation = 1;
+
+typedef struct _pmmpthread_context_t {
+	zend_ulong generation;
+	unsigned int active_copies;
+	zend_bool closing;
+} pmmpthread_context_t;
 
 #ifndef PMMPTHREAD_G
 #	define PMMPTHREAD_G () ?  : (void***) &pmmpthread_globals
@@ -33,6 +40,10 @@ static void pmmpthread_globals_shared_sockets_dtor_func(zval *pDest) {
 
 static void pmmpthread_globals_string_dtor_func(zval* pDest) {
 	free(Z_STR_P(pDest));
+}
+
+static void pmmpthread_globals_context_dtor_func(zval* pDest) {
+	free(Z_PTR_P(pDest));
 }
 
 zend_string* pmmpthread_globals_find_interned_string(zend_string* string) {
@@ -97,12 +108,18 @@ zend_bool pmmpthread_globals_init(){
 		PMMPTHREAD_G(init)=1;
 		if (pmmpthread_monitor_init(&PMMPTHREAD_G(monitor)) == FAILURE)
 			PMMPTHREAD_G(failed)=1;
+		if (!PMMPTHREAD_G(failed) && pmmpthread_monitor_init(&PMMPTHREAD_G(context_monitor)) == FAILURE) {
+			pmmpthread_monitor_destroy(&PMMPTHREAD_G(monitor));
+			PMMPTHREAD_G(failed)=1;
+		}
 		if (PMMPTHREAD_G(failed)) {
 			PMMPTHREAD_G(init)=0;
 		} else {
 			PMMPTHREAD_G(thread_shared_globals) = NULL; //this will be inited on main thread request start
 			zend_hash_init(
 				&PMMPTHREAD_G(objects), 64, NULL, (dtor_func_t) NULL, 1);
+			zend_hash_init(
+				&PMMPTHREAD_G(contexts), 8, NULL, (dtor_func_t)pmmpthread_globals_context_dtor_func, 1);
 #if HAVE_PMMPTHREAD_EXT_SOCKETS_SUPPORT
 			zend_hash_init(
 				&PMMPTHREAD_G(shared_sockets), 16, NULL, (dtor_func_t) pmmpthread_globals_shared_sockets_dtor_func, 1);
@@ -174,6 +191,101 @@ zend_bool pmmpthread_globals_object_valid(pmmpthread_zend_object_t *address) {
 	return valid;
 } /* }}} */
 
+zend_bool pmmpthread_globals_context_add(void*** address, zend_ulong* generation) {
+	if (!address || !generation || !pmmpthread_monitor_lock(&PMMPTHREAD_G(context_monitor))) {
+		return 0;
+	}
+
+	zval* existing = zend_hash_index_find(&PMMPTHREAD_G(contexts), (zend_ulong)address);
+	if (existing != NULL) {
+		pmmpthread_context_t* context = (pmmpthread_context_t*)Z_PTR_P(existing);
+		zend_bool result = !context->closing;
+		if (result) {
+			*generation = context->generation;
+		}
+		pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+		return result;
+	}
+
+	pmmpthread_context_t* context = calloc(1, sizeof(pmmpthread_context_t));
+	if (context == NULL) {
+		pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+		return 0;
+	}
+	context->generation = pmmpthread_next_context_generation++;
+	if (pmmpthread_next_context_generation == 0) {
+		pmmpthread_next_context_generation = 1;
+	}
+
+	zval value;
+	ZVAL_PTR(&value, context);
+	zend_hash_index_add_new(&PMMPTHREAD_G(contexts), (zend_ulong)address, &value);
+	*generation = context->generation;
+	pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+	return 1;
+} /* }}} */
+
+zend_bool pmmpthread_globals_context_lock(void*** address, zend_ulong generation) {
+	if (!address || !pmmpthread_monitor_lock(&PMMPTHREAD_G(context_monitor))) {
+		return 0;
+	}
+
+	zval* value = zend_hash_index_find(&PMMPTHREAD_G(contexts), (zend_ulong)address);
+	if (value != NULL) {
+		pmmpthread_context_t* context = (pmmpthread_context_t*)Z_PTR_P(value);
+		if (!context->closing && context->generation == generation) {
+			context->active_copies++;
+			pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+			return 1;
+		}
+	}
+
+	pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+	return 0;
+} /* }}} */
+
+void pmmpthread_globals_context_unlock(void*** address, zend_ulong generation) {
+	if (!address || !pmmpthread_monitor_lock(&PMMPTHREAD_G(context_monitor))) {
+		return;
+	}
+
+	zval* value = zend_hash_index_find(&PMMPTHREAD_G(contexts), (zend_ulong)address);
+	if (value != NULL) {
+		pmmpthread_context_t* context = (pmmpthread_context_t*)Z_PTR_P(value);
+		if (context->generation == generation && context->active_copies > 0 && --context->active_copies == 0) {
+			pmmpthread_monitor_notify(&PMMPTHREAD_G(context_monitor));
+		}
+	}
+
+	pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+} /* }}} */
+
+zend_bool pmmpthread_globals_context_delete(void*** address, zend_ulong generation) {
+	if (!address || !pmmpthread_monitor_lock(&PMMPTHREAD_G(context_monitor))) {
+		return 0;
+	}
+
+	zval* value = zend_hash_index_find(&PMMPTHREAD_G(contexts), (zend_ulong)address);
+	if (value == NULL) {
+		pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+		return 0;
+	}
+
+	pmmpthread_context_t* context = (pmmpthread_context_t*)Z_PTR_P(value);
+	if (context->generation != generation) {
+		pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+		return 0;
+	}
+	context->closing = 1;
+	while (context->active_copies > 0) {
+		pmmpthread_monitor_wait(&PMMPTHREAD_G(context_monitor), 0);
+	}
+
+	zend_bool result = zend_hash_index_del(&PMMPTHREAD_G(contexts), (zend_ulong)address);
+	pmmpthread_monitor_unlock(&PMMPTHREAD_G(context_monitor));
+	return result;
+} /* }}} */
+
 /* {{{ */
 zend_bool pmmpthread_globals_object_delete(pmmpthread_zend_object_t *address) {
 	zend_bool deleted = 0;
@@ -228,11 +340,13 @@ void pmmpthread_globals_shutdown() {
 		PMMPTHREAD_G(init)=0;
 		PMMPTHREAD_G(failed)=0;
 		/* we allow proc shutdown to destroy tables, and global strings */
-		pmmpthread_monitor_destroy(&PMMPTHREAD_G(monitor));
 		zend_hash_destroy(&PMMPTHREAD_G(objects));
+		zend_hash_destroy(&PMMPTHREAD_G(contexts));
 #if HAVE_PMMPTHREAD_EXT_SOCKETS_SUPPORT
 		zend_hash_destroy(&PMMPTHREAD_G(shared_sockets));
 #endif
 		zend_hash_destroy(&PMMPTHREAD_G(interned_strings));
+		pmmpthread_monitor_destroy(&PMMPTHREAD_G(context_monitor));
+		pmmpthread_monitor_destroy(&PMMPTHREAD_G(monitor));
 	}
 } /* }}} */

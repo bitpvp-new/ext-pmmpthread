@@ -36,6 +36,8 @@ typedef struct _pmmpthread_store_t {
 	HashPosition last;
 } pmmpthread_store_t;
 
+struct _pmmpthread_ident_t;
+
 static zend_always_inline void pmmpthread_store_invalidate_bounds(pmmpthread_store_t* store) {
 	store->first = HT_INVALID_IDX;
 	store->last = HT_INVALID_IDX;
@@ -55,6 +57,9 @@ int pmmpthread_store_shift(zend_object *object, zval *member);
 int pmmpthread_store_chunk(zend_object *object, zend_long size, zend_bool preserve, zval *chunk);
 int pmmpthread_store_pop(zend_object *object, zval *member);
 int pmmpthread_store_count(zend_object *object, zend_long *count);
+zend_result pmmpthread_store_queue_write(pmmpthread_store_t* store, struct _pmmpthread_ident_t* source, zval* value);
+zend_result pmmpthread_store_queue_shift(pmmpthread_store_t* store, zval* value);
+zend_long pmmpthread_store_queue_count(pmmpthread_store_t* store);
 /* {{{ Copies any thread-local data to permanent storage when an object ref is destroyed */
 void pmmpthread_store_persist_local_properties(zend_object* object); /* }}} */
 

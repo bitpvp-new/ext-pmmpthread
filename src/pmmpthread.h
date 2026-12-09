@@ -89,6 +89,12 @@ extern zend_class_entry *pmmpthread_ce_nts_value_error;
 extern zend_class_entry *pmmpthread_ce_sleeper_handler;
 extern zend_class_entry *pmmpthread_ce_sleeper_handler_entry;
 extern zend_class_entry *pmmpthread_ce_sleeper_notifier;
+extern zend_class_entry *pmmpthread_ce_channel;
+extern zend_class_entry *pmmpthread_ce_closure_channel;
+extern zend_class_entry *pmmpthread_ce_channel_closed_exception;
+extern zend_class_entry *pmmpthread_ce_channel_timeout_exception;
+
+void pmmpthread_channel_init(void);
 
 extern zend_object *pmmpthread_sleeper_handler_ctor(zend_class_entry *entry);
 extern void pmmpthread_sleeper_handler_init_handlers(void);
@@ -125,6 +131,7 @@ ZEND_EXTERN_MODULE_GLOBALS(pmmpthread)
 ZEND_BEGIN_MODULE_GLOBALS(pmmpthread)
 	zval  this;
 	zend_ulong options;
+	zend_ulong context_generation;
 	HashTable resolve;
 	HashTable filenames;
 	HashTable closure_base_op_arrays;
