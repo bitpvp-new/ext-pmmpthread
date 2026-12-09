@@ -52,7 +52,12 @@ $sleeper->removeNotifier($entry->getNotifierId());
 
 Both `\pocketmine\snooze\` and `\pmmp\thread\` namespaces are supported out of the box for BC.
 
-## Documentation 
+## Documentation
+- [Threading guide](docs/THREADING.md)
+- [Channels and event-loop integration](docs/CHANNELS.md)
+- [API reference](docs/API.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
+
 Documentation can be found in the `.stub.php` files  `stubs` folder, and some examples can be found in the `examples` folder.
 
 Legacy documentation for pthreads v2/v3 can be found [here](http://docs.php.net/manual/en/book.pthreads.php).

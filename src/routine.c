@@ -161,9 +161,12 @@ static void* pmmpthread_routine(pmmpthread_routine_arg_t* routine) {
 				pmmpthread_queue_clean(&done_tasks_cache);
 			}
 		} zend_end_try();
-	}
 
-	pmmpthread_prepared_shutdown();
+		pmmpthread_prepared_shutdown();
+	} else {
+		pmmpthread_globals_context_delete(TSRMLS_CACHE, PMMPTHREAD_ZG(context_generation));
+		ts_free_thread();
+	}
 
 	pthread_exit(NULL);
 

@@ -91,6 +91,10 @@ zend_class_entry *pmmpthread_ce_nts_value_error;
 zend_class_entry *pmmpthread_ce_sleeper_handler;
 zend_class_entry *pmmpthread_ce_sleeper_handler_entry;
 zend_class_entry *pmmpthread_ce_sleeper_notifier;
+zend_class_entry *pmmpthread_ce_channel;
+zend_class_entry *pmmpthread_ce_closure_channel;
+zend_class_entry *pmmpthread_ce_channel_closed_exception;
+zend_class_entry *pmmpthread_ce_channel_timeout_exception;
 
 zend_object_handlers pmmpthread_ts_ce_handlers;
 zend_object_handlers pmmpthread_array_ce_handlers;
@@ -148,6 +152,7 @@ PHP_MINIT_FUNCTION(pmmpthread)
 
 	pmmpthread_ce_connection_exception = register_class_pmmp_thread_ConnectionException(spl_ce_RuntimeException);
 	pmmpthread_ce_nts_value_error = register_class_pmmp_thread_NonThreadSafeValueError(zend_ce_value_error);
+	pmmpthread_channel_init();
 
 	pmmpthread_ce_runnable = register_class_pmmp_thread_Runnable(pmmpthread_ce_thread_safe);
 
@@ -319,10 +324,16 @@ PHP_RINIT_FUNCTION(pmmpthread) {
 		return FAILURE;
 	}
 
+	if (!pmmpthread_globals_context_add(TSRMLS_CACHE, &PMMPTHREAD_ZG(context_generation))) {
+		return FAILURE;
+	}
+
 	return SUCCESS;
 }
 
 PHP_RSHUTDOWN_FUNCTION(pmmpthread) {
+	pmmpthread_globals_context_delete(TSRMLS_CACHE, PMMPTHREAD_ZG(context_generation));
+
 	zend_hash_destroy(&PMMPTHREAD_ZG(filenames));
 	zend_hash_destroy(&PMMPTHREAD_ZG(closure_base_op_arrays));
 

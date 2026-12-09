@@ -34,7 +34,7 @@ if (PHP_PMMPTHREAD != "no") {
 		);
 		ADD_SOURCES(
 			PMMPTHREAD_EXT_DIR + "/classes",
-			"pool.c thread.c thread_safe_array.c thread_safe.c runnable.c worker.c sleeper_handler.c sleeper_handler_entry.c sleeper_notifier.c",
+			"pool.c thread.c thread_safe_array.c thread_safe.c runnable.c worker.c channel.c sleeper_handler.c sleeper_handler_entry.c sleeper_notifier.c",
 			PMMPTHREAD_EXT_NAME,
 			MODE_PHPIZE ? "classes" : null
 		);

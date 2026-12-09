@@ -25,8 +25,20 @@
 
 typedef struct _pmmpthread_ident_t {
 	zend_ulong id;
+	zend_ulong context_generation;
 	void*** ls;
 } pmmpthread_ident_t;
+
+typedef struct _pmmpthread_channel_data_t {
+	zend_long capacity;
+	zend_bool closed;
+	pmmpthread_store_t queue;
+	php_socket_t notifier_sockets[2];
+	zend_bool notifier_initialized;
+	zend_bool notifier_pending;
+	zend_bool notifier_close_sent;
+	zend_bool notifier_failed;
+} pmmpthread_channel_data_t;
 
 /* {{{ */
 typedef struct _pmmpthread_object_t {
@@ -35,6 +47,7 @@ typedef struct _pmmpthread_object_t {
 	unsigned int scope;
 	pmmpthread_monitor_t monitor;
 	pmmpthread_store_t props;
+	pmmpthread_channel_data_t* channel;
 	pmmpthread_ident_t creator;
 	pmmpthread_ident_t local;
 } pmmpthread_object_t; /* }}} */

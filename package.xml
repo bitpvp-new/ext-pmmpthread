@@ -80,6 +80,11 @@
 	<file name="examples/Sockets.php" role="doc" />
 	<file name="examples/Synchronization.php" role="doc" />
 	<file name="examples/ThreadSafeArray.php" role="doc" />
+    <file name="CHANGELOG.md" role="doc" />
+    <file name="docs/API.md" role="doc" />
+    <file name="docs/CHANNELS.md" role="doc" />
+    <file name="docs/THREADING.md" role="doc" />
+    <file name="docs/TROUBLESHOOTING.md" role="doc" />
    	<file name="tests/assets/ExternalClosureDefinition.php" role="test" />
    	<file name="tests/assets/ExternalConstantsInterface.php" role="test" />
    	<file name="tests/anon-bound-inherited.phpt" role="test" />
@@ -100,6 +105,15 @@
 	<file name="tests/class-static-properties.phpt" role="test" />
 	<file name="tests/closure-delayed-include.phpt" role="test" />
 	<file name="tests/closure-secondary-thread-copy.phpt" role="test" />
+	<file name="tests/channel-basic.phpt" role="test" />
+	<file name="tests/channel-bounded.phpt" role="test" />
+	<file name="tests/channel-close-timeout.phpt" role="test" />
+	<file name="tests/channel-close-wakes-receiver.phpt" role="test" />
+	<file name="tests/channel-event-stream.phpt" role="test" />
+	<file name="tests/channel-stress.phpt" role="test" />
+	<file name="tests/closure-captured-non-thread-safe.phpt" role="test" />
+	<file name="tests/closure-channel-run-in-receiver.phpt" role="test" />
+	<file name="tests/closure-owner-exit.phpt" role="test" />
 	<file name="tests/closures-as-members-repeated-reallocation.phpt" role="test" />
 	<file name="tests/closures-as-members.phpt" role="test" />
 	<file name="tests/complex-statics-set-null.phpt" role="test" />
@@ -233,6 +247,7 @@
 	<file name="src/stack.h" role="src" />
 	<file name="src/store.c" role="src" />
 	<file name="src/store.h" role="src" />
+	<file name="classes/channel.c" role="src" />
 	<file name="src/thread.h" role="src" />
 	<file name="classes/pool.h" role="src" />
 	<file name="classes/thread.h" role="src" />
@@ -243,6 +258,10 @@
 	<file name="classes/sleeper_notifier.c" role="src" />
 	<file name="config.m4" role="src" />
 	<file name="config.w32" role="src" />
+	<file name="stubs/Channel.stub.php" role="doc" />
+	<file name="stubs/ChannelClosedException.stub.php" role="doc" />
+	<file name="stubs/ChannelTimeoutException.stub.php" role="doc" />
+	<file name="stubs/ClosureChannel.stub.php" role="doc" />
 	<file name="LICENSE" role="doc" />
 	<file name="php_pthreads.c" role="src" />
 	<file name="php_pthreads.h" role="src" />
