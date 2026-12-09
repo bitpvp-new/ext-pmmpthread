@@ -33,6 +33,11 @@ typedef struct _pmmpthread_channel_data_t {
 	zend_long capacity;
 	zend_bool closed;
 	pmmpthread_store_t queue;
+	php_socket_t notifier_sockets[2];
+	zend_bool notifier_initialized;
+	zend_bool notifier_pending;
+	zend_bool notifier_close_sent;
+	zend_bool notifier_failed;
 } pmmpthread_channel_data_t;
 
 /* {{{ */

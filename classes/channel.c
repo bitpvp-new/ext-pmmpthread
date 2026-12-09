@@ -14,10 +14,153 @@
 #include <math.h>
 #include <limits.h>
 #include <stdint.h>
+#include <php_streams.h>
+#ifdef PHP_WIN32
+#include <winsock2.h>
+#include <windows.h>
+#include <win32/sockets.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#endif
 
 #define PMMPTHREAD_CHANNEL_CLOSED 2
 #define PMMPTHREAD_CHANNEL_TIMEOUT 3
 #define PMMPTHREAD_CHANNEL_EMPTY 4
+
+#ifdef PHP_WIN32
+#define PMMPTHREAD_CHANNEL_INVALID_SOCKET INVALID_SOCKET
+#else
+#define PMMPTHREAD_CHANNEL_INVALID_SOCKET (-1)
+#endif
+
+static void pmmpthread_channel_socket_close(php_socket_t socket) {
+	if (socket == PMMPTHREAD_CHANNEL_INVALID_SOCKET) {
+		return;
+	}
+#ifdef PHP_WIN32
+	closesocket(socket);
+#else
+	close(socket);
+#endif
+}
+
+static zend_result pmmpthread_channel_socket_nonblocking(php_socket_t socket) {
+#ifdef PHP_WIN32
+	u_long enabled = 1;
+	return ioctlsocket(socket, FIONBIO, &enabled) == 0 ? SUCCESS : FAILURE;
+#else
+	int flags = fcntl(socket, F_GETFL, 0);
+	return flags >= 0 && fcntl(socket, F_SETFL, flags | O_NONBLOCK) == 0 ? SUCCESS : FAILURE;
+#endif
+}
+
+static zend_result pmmpthread_channel_notifier_init(pmmpthread_channel_data_t* channel) {
+	if (channel->notifier_initialized) {
+		return SUCCESS;
+	}
+	if (channel->notifier_failed) {
+		zend_throw_exception(spl_ce_RuntimeException, "Channel notifier is unavailable", 0);
+		return FAILURE;
+	}
+	php_socket_t pair[2] = {PMMPTHREAD_CHANNEL_INVALID_SOCKET, PMMPTHREAD_CHANNEL_INVALID_SOCKET};
+#ifdef HAVE_SOCKETPAIR
+#ifdef PHP_WIN32
+	int domain = AF_INET;
+#else
+	int domain = AF_UNIX;
+#endif
+	if (socketpair(domain, SOCK_STREAM, 0, pair) != 0) {
+		channel->notifier_failed = 1;
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to create channel notification sockets", 0);
+		return FAILURE;
+	}
+#else
+	channel->notifier_failed = 1;
+	zend_throw_exception(spl_ce_RuntimeException, "Socket pairs are unavailable in this PHP build", 0);
+	return FAILURE;
+#endif
+	if (pmmpthread_channel_socket_nonblocking(pair[0]) == FAILURE || pmmpthread_channel_socket_nonblocking(pair[1]) == FAILURE) {
+		pmmpthread_channel_socket_close(pair[0]);
+		pmmpthread_channel_socket_close(pair[1]);
+		channel->notifier_failed = 1;
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to configure channel notification sockets", 0);
+		return FAILURE;
+	}
+#if defined(SO_NOSIGPIPE) && !defined(PHP_WIN32)
+	int no_sigpipe = 1;
+	setsockopt(pair[1], SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
+	channel->notifier_sockets[0] = pair[0];
+	channel->notifier_sockets[1] = pair[1];
+	channel->notifier_initialized = 1;
+	return SUCCESS;
+}
+
+static zend_result pmmpthread_channel_notifier_signal(pmmpthread_channel_data_t* channel, zend_bool force) {
+	if (!channel->notifier_initialized || channel->notifier_failed || (channel->notifier_pending && !force)) {
+		return channel->notifier_failed ? FAILURE : SUCCESS;
+	}
+	const char signal_byte = 1;
+	int flags = 0;
+#ifdef MSG_NOSIGNAL
+	flags |= MSG_NOSIGNAL;
+#endif
+	int result = (int)send(channel->notifier_sockets[1], &signal_byte, sizeof(signal_byte), flags);
+	if (result == 1) {
+		channel->notifier_pending = 1;
+		return SUCCESS;
+	}
+#ifdef PHP_WIN32
+	if (php_socket_errno() == WSAEWOULDBLOCK) {
+#else
+	if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#endif
+		channel->notifier_pending = 1;
+		return SUCCESS;
+	}
+	channel->notifier_failed = 1;
+	return FAILURE;
+}
+
+static php_socket_t pmmpthread_channel_socket_duplicate(php_socket_t socket) {
+#ifdef PHP_WIN32
+	WSAPROTOCOL_INFO protocol_info;
+	if (WSADuplicateSocket(socket, GetCurrentProcessId(), &protocol_info) == SOCKET_ERROR) {
+		return PMMPTHREAD_CHANNEL_INVALID_SOCKET;
+	}
+	return WSASocket(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, &protocol_info, 0, 0);
+#else
+	return dup(socket);
+#endif
+}
+
+static void pmmpthread_channel_notifier_acknowledge_locked(pmmpthread_channel_data_t* channel) {
+	if (!channel->notifier_initialized || channel->notifier_failed) {
+		return;
+	}
+	char buffer[128];
+	while (recv(channel->notifier_sockets[0], buffer, sizeof(buffer), 0) > 0) {
+	}
+	channel->notifier_pending = 0;
+	if (pmmpthread_store_queue_count(&channel->queue) > 0) {
+		pmmpthread_channel_notifier_signal(channel, 0);
+	} else if (channel->closed && !channel->notifier_close_sent) {
+		channel->notifier_close_sent = 1;
+		pmmpthread_channel_notifier_signal(channel, 1);
+	}
+}
+
+void pmmpthread_channel_data_free(pmmpthread_channel_data_t* channel) {
+	if (channel == NULL) {
+		return;
+	}
+	pmmpthread_store_destroy(&channel->queue);
+	pmmpthread_channel_socket_close(channel->notifier_sockets[0]);
+	pmmpthread_channel_socket_close(channel->notifier_sockets[1]);
+	free(channel);
+}
 
 static zend_object* pmmpthread_channel_create(zend_class_entry* entry) {
 	return pmmpthread_threaded_base_ctor(entry);
@@ -113,6 +256,7 @@ static zend_result pmmpthread_channel_send(zval* object, zval* value, zend_bool 
 		if (channel->capacity == 0 || count < channel->capacity) {
 			zend_result result = pmmpthread_store_queue_write(&channel->queue, &connection->owner, value);
 			if (result == SUCCESS) {
+				pmmpthread_channel_notifier_signal(channel, 0);
 				pmmpthread_monitor_notify(&threaded->monitor);
 			}
 			pmmpthread_monitor_unlock(&threaded->monitor);
@@ -155,6 +299,9 @@ static int pmmpthread_channel_receive(zval* object, zval* value, zend_bool block
 		if (count > 0) {
 			zend_result result = pmmpthread_store_queue_shift(&channel->queue, value);
 			if (result == SUCCESS) {
+				if (pmmpthread_store_queue_count(&channel->queue) == 0) {
+					pmmpthread_channel_notifier_acknowledge_locked(channel);
+				}
 				pmmpthread_monitor_notify(&threaded->monitor);
 			}
 			pmmpthread_monitor_unlock(&threaded->monitor);
@@ -162,6 +309,7 @@ static int pmmpthread_channel_receive(zval* object, zval* value, zend_bool block
 		}
 
 		if (channel->closed) {
+			pmmpthread_channel_notifier_acknowledge_locked(channel);
 			pmmpthread_monitor_unlock(&threaded->monitor);
 			return PMMPTHREAD_CHANNEL_CLOSED;
 		}
@@ -233,6 +381,8 @@ PHP_METHOD(pmmpthread_Channel, __construct) {
 		return;
 	}
 	channel->capacity = capacity;
+	channel->notifier_sockets[0] = PMMPTHREAD_CHANNEL_INVALID_SOCKET;
+	channel->notifier_sockets[1] = PMMPTHREAD_CHANNEL_INVALID_SOCKET;
 	pmmpthread_store_init(&channel->queue);
 	threaded->channel = channel;
 }
@@ -305,7 +455,12 @@ PHP_METHOD(pmmpthread_Channel, close) {
 		return;
 	}
 	if (pmmpthread_monitor_lock(&threaded->monitor)) {
+		zend_bool was_closed = threaded->channel->closed;
 		threaded->channel->closed = 1;
+		if (!was_closed && threaded->channel->notifier_initialized) {
+			threaded->channel->notifier_close_sent = 1;
+			pmmpthread_channel_notifier_signal(threaded->channel, 1);
+		}
 		pmmpthread_monitor_notify(&threaded->monitor);
 		pmmpthread_monitor_unlock(&threaded->monitor);
 	} else {
@@ -360,6 +515,66 @@ PHP_METHOD(pmmpthread_Channel, count) {
 		return;
 	}
 	RETURN_LONG(count);
+}
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pmmpthread_channel_get_stream, 0, 0, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_pmmpthread_channel_acknowledge, 0, 0, IS_VOID, 0)
+ZEND_END_ARG_INFO()
+
+PHP_METHOD(pmmpthread_Channel, getStream) {
+	ZEND_PARSE_PARAMETERS_NONE();
+	pmmpthread_zend_object_t* connection = PMMPTHREAD_FETCH;
+	pmmpthread_object_t* threaded = connection->ts_obj;
+	pmmpthread_channel_data_t* channel = threaded->channel;
+	if (channel == NULL) {
+		zend_throw_error(NULL, "Channel was not initialized properly");
+		return;
+	}
+	if (!pmmpthread_monitor_lock(&threaded->monitor)) {
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to lock channel", 0);
+		return;
+	}
+	if (pmmpthread_channel_notifier_init(channel) == FAILURE) {
+		pmmpthread_monitor_unlock(&threaded->monitor);
+		return;
+	}
+	if (pmmpthread_store_queue_count(&channel->queue) > 0) {
+		pmmpthread_channel_notifier_signal(channel, 0);
+	} else if (channel->closed && !channel->notifier_close_sent) {
+		channel->notifier_close_sent = 1;
+		pmmpthread_channel_notifier_signal(channel, 1);
+	}
+	php_socket_t socket_copy = pmmpthread_channel_socket_duplicate(channel->notifier_sockets[0]);
+	pmmpthread_monitor_unlock(&threaded->monitor);
+	if (socket_copy == PMMPTHREAD_CHANNEL_INVALID_SOCKET) {
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to duplicate channel notification stream", 0);
+		return;
+	}
+	php_stream* stream = php_stream_sock_open_from_socket(socket_copy, NULL);
+	if (stream == NULL) {
+		pmmpthread_channel_socket_close(socket_copy);
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to create channel notification stream", 0);
+		return;
+	}
+	php_stream_to_zval(stream, return_value);
+}
+
+PHP_METHOD(pmmpthread_Channel, acknowledge) {
+	ZEND_PARSE_PARAMETERS_NONE();
+	pmmpthread_object_t* threaded = PMMPTHREAD_FETCH_TS;
+	pmmpthread_channel_data_t* channel = threaded->channel;
+	if (channel == NULL) {
+		zend_throw_error(NULL, "Channel was not initialized properly");
+		return;
+	}
+	if (!pmmpthread_monitor_lock(&threaded->monitor)) {
+		zend_throw_exception(spl_ce_RuntimeException, "Failed to lock channel", 0);
+		return;
+	}
+	pmmpthread_channel_notifier_acknowledge_locked(channel);
+	pmmpthread_monitor_unlock(&threaded->monitor);
 }
 
 static zend_result pmmpthread_closure_channel_execute(zval* callback, zval* result, zval* args, int argc) {
@@ -565,6 +780,8 @@ static const zend_function_entry pmmpthread_channel_methods[] = {
 	PHP_ME(pmmpthread_Channel, isClosed, arginfo_pmmpthread_channel_is_closed, ZEND_ACC_PUBLIC)
 	PHP_ME(pmmpthread_Channel, isClosedAndDrained, arginfo_pmmpthread_channel_is_closed_and_drained, ZEND_ACC_PUBLIC)
 	PHP_ME(pmmpthread_Channel, count, arginfo_pmmpthread_channel_count, ZEND_ACC_PUBLIC)
+	PHP_ME(pmmpthread_Channel, getStream, arginfo_pmmpthread_channel_get_stream, ZEND_ACC_PUBLIC)
+	PHP_ME(pmmpthread_Channel, acknowledge, arginfo_pmmpthread_channel_acknowledge, ZEND_ACC_PUBLIC)
 	PHP_FE_END
 };
 
@@ -581,6 +798,8 @@ static const zend_function_entry pmmpthread_closure_channel_methods[] = {
 	PHP_ME(pmmpthread_Channel, isClosed, arginfo_pmmpthread_channel_is_closed, ZEND_ACC_PUBLIC)
 	PHP_ME(pmmpthread_Channel, isClosedAndDrained, arginfo_pmmpthread_channel_is_closed_and_drained, ZEND_ACC_PUBLIC)
 	PHP_ME(pmmpthread_Channel, count, arginfo_pmmpthread_channel_count, ZEND_ACC_PUBLIC)
+	PHP_ME(pmmpthread_Channel, getStream, arginfo_pmmpthread_channel_get_stream, ZEND_ACC_PUBLIC)
+	PHP_ME(pmmpthread_Channel, acknowledge, arginfo_pmmpthread_channel_acknowledge, ZEND_ACC_PUBLIC)
 	PHP_FE_END
 };
 

@@ -45,4 +45,13 @@ final class ClosureChannel extends ThreadSafe implements \Countable
     public function isClosedAndDrained() : bool {}
 
     public function count() : int {}
+
+    /**
+     * Returns a pollable stream for stream_select() or an event loop read watcher.
+     * Leave notification bytes unread and drain callbacks with run()/runPending().
+     */
+    public function getStream() : mixed {}
+
+    /** Clears a consumed notification and re-signals while callbacks remain queued. */
+    public function acknowledge() : void {}
 }

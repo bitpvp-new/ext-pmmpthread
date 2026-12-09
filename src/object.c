@@ -342,8 +342,7 @@ static void pmmpthread_ts_object_free(pmmpthread_zend_object_t* base) {
 		pmmpthread_monitor_unlock(&ts_obj->monitor);
 	}
 	if (ts_obj->channel != NULL) {
-		pmmpthread_store_destroy(&ts_obj->channel->queue);
-		free(ts_obj->channel);
+		pmmpthread_channel_data_free(ts_obj->channel);
 	}
 
 	pmmpthread_monitor_destroy(&ts_obj->monitor);

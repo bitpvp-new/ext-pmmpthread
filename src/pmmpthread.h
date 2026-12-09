@@ -94,7 +94,9 @@ extern zend_class_entry *pmmpthread_ce_closure_channel;
 extern zend_class_entry *pmmpthread_ce_channel_closed_exception;
 extern zend_class_entry *pmmpthread_ce_channel_timeout_exception;
 
+struct _pmmpthread_channel_data_t;
 void pmmpthread_channel_init(void);
+void pmmpthread_channel_data_free(struct _pmmpthread_channel_data_t* channel);
 
 extern zend_object *pmmpthread_sleeper_handler_ctor(zend_class_entry *entry);
 extern void pmmpthread_sleeper_handler_init_handlers(void);
