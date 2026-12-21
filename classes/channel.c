@@ -9,12 +9,14 @@
 #include <src/pmmpthread.h>
 #include <src/object.h>
 #include <src/store.h>
-#include <Zend/zend_hrtime.h>
 #include <errno.h>
 #include <math.h>
 #include <limits.h>
 #include <stdint.h>
 #include <php_streams.h>
+#if PHP_VERSION_ID >= 80300
+#include <Zend/zend_hrtime.h>
+#endif
 #ifdef PHP_WIN32
 #include <winsock2.h>
 #include <windows.h>
@@ -23,6 +25,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <time.h>
 #endif
 
 #define PMMPTHREAD_CHANNEL_CLOSED 2
@@ -33,6 +36,28 @@
 #define PMMPTHREAD_CHANNEL_INVALID_SOCKET INVALID_SOCKET
 #else
 #define PMMPTHREAD_CHANNEL_INVALID_SOCKET (-1)
+#endif
+
+#if PHP_VERSION_ID >= 80300
+#define pmmpthread_hrtime zend_hrtime
+#else
+static uint64_t pmmpthread_hrtime(void) {
+#ifdef PHP_WIN32
+	LARGE_INTEGER now;
+	LARGE_INTEGER frequency;
+	if (QueryPerformanceCounter(&now) != 0 && QueryPerformanceFrequency(&frequency) != 0 && frequency.QuadPart > 0) {
+		return (uint64_t)(now.QuadPart / frequency.QuadPart) * 1000000000ULL
+			+ (uint64_t)(now.QuadPart % frequency.QuadPart) * 1000000000ULL / (uint64_t)frequency.QuadPart;
+	}
+	return 0;
+#else
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+		return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+	}
+	return 0;
+#endif
+}
 #endif
 
 static void pmmpthread_channel_socket_close(php_socket_t socket) {
@@ -190,7 +215,7 @@ static zend_result pmmpthread_channel_timeout_deadline(zend_bool has_timeout, do
 		zend_throw_exception(zend_ce_value_error, "Channel timeout must be a finite non-negative number of seconds", 0);
 		return FAILURE;
 	}
-	uint64_t now = zend_hrtime();
+	uint64_t now = pmmpthread_hrtime();
 	if (timeout > (double)(UINT64_MAX - now) / 1000000000.0) {
 		zend_throw_exception(zend_ce_value_error, "Channel timeout is too large", 0);
 		return FAILURE;
@@ -200,7 +225,7 @@ static zend_result pmmpthread_channel_timeout_deadline(zend_bool has_timeout, do
 }
 
 static long pmmpthread_channel_timeout_remaining(uint64_t deadline) {
-	uint64_t now = zend_hrtime();
+	uint64_t now = pmmpthread_hrtime();
 	if (now >= deadline) {
 		return -1;
 	}
