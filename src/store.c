@@ -1429,9 +1429,9 @@ int pmmpthread_store_merge(zend_object *destination, zval *from, zend_bool overw
 						if (was_cacheable) {
 							_pmmpthread_store_bump_modcount_nolock(threaded);
 						}
-						if (threaded->std.properties) {
-							pmmpthread_store_update_local_property(&threaded->std, &member, write_val);
-						}
+						//must run even if the property table isn't allocated yet: this local reference
+						//is what keeps the stored ThreadSafe object alive
+						pmmpthread_store_update_local_property(&threaded->std, &member, write_val);
 						modified = 1;
 					} else {
 						pmmpthread_store_storage_dtor(&zstorage);
